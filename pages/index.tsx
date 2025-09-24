@@ -1,115 +1,141 @@
-import Image from "next/image";
-import { Geist, Geist_Mono } from "next/font/google";
+import { useEffect, useRef, useState } from "react";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
+async function searchApi(query: string, signal?: AbortSignal): Promise<string[]> {
+  const resp = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+  
+  if (!resp.ok) {
+    const errorData = await resp.json().catch(() => ({ message: resp.statusText }));
+    throw new Error(`Error ${resp.status}: ${errorData.message}`);
+  }
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+  const data = await resp.json();
+  return data.results;
+}
+
+// в реальном проекте я бы добавил вывод ошибкок возможных при работе с API для юзера,
+// и если не эмулировать данные, а хранить на бэкенде, думаю правильно было было бы и удобнее настроить поиск с учетом опечаток в словах (fuzzy search, Levenshtein distance)
 
 export default function Home() {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const debounceRef = useRef<number | null>(null);
+  const currentControllerRef = useRef<AbortController | null>(null);
+  const lastRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q") ?? "";
+    setQuery(q);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (query) params.set("q", query);
+    else params.delete("q");
+    window.history.replaceState({}, "", "?" + params.toString());
+  }, [query]);
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+
+    if (!query.trim()) {
+      currentControllerRef.current?.abort();
+      setResults([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
+    debounceRef.current = window.setTimeout(() => {
+      currentControllerRef.current?.abort();
+      const controller = new AbortController();
+      currentControllerRef.current = controller;
+      const requestId = ++lastRequestIdRef.current;
+
+      setLoading(true);
+      setError(null);
+
+      searchApi(query, controller.signal)
+        .then((r) => {
+          if (requestId !== lastRequestIdRef.current) return;
+          setResults(r);
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (err?.name === "AbortError") return;
+          if (requestId !== lastRequestIdRef.current) return;
+          setError(String(err?.message ?? err));
+          setLoading(false);
+        });
+    }, 250);
+
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [query]);
+
   return (
-    <div
-      className={`${geistSans.className} ${geistMono.className} font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20`}
-    >
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              pages/index.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+    <div className="min-h-screen bg-gray-100 p-6 flex items-start justify-center">
+      <div className="w-full max-w-2xl bg-white rounded-2xl shadow-md p-6 border border-gray-400">
+        <h1 className="text-2xl font-semibold mb-4 text-gray-900">Search</h1>
+
+        <div className="flex items-center gap-2">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Type to search fruits..."
+            className="flex-1 border border-gray-400 rounded-lg px-4 py-2 text-base text-gray-900 outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          {query && (
+            <button
+              onClick={() => {
+                setQuery("");
+                currentControllerRef.current?.abort();
+                setResults([]);
+                setLoading(false);
+                setError(null);
+              }}
+              className="px-3 py-2 border border-gray-400 rounded-lg text-sm text-gray-900 hover:bg-gray-100"
+            >
+              Clear
+            </button>
+          )}
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
+
+        <div className="mt-4">
+          <div className="flex items-center justify-between text-sm text-gray-700 mb-2">
+            <div>Results</div>
+            <div>
+              {loading ? <span>Loading…</span> : <span>{results.length} found</span>}
+            </div>
+          </div>
+
+          <div className="min-h-[120px] border border-gray-400 rounded-lg p-3 bg-gray-100">
+            {error && <div className="text-red-600">Error: {error}</div>}
+
+            {!error && results.length === 0 && !loading && (
+              <div className="text-gray-600">No results</div>
+            )}
+
+            {!error && (
+              <ul className="space-y-2">
+                {results.map((r) => (
+                  <li
+                    key={r}
+                    className="p-2 rounded-md hover:bg-gray-200 transition cursor-pointer text-gray-900"
+                  >
+                    {r}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
+
 }
